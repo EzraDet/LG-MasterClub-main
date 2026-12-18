@@ -1,0 +1,628 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  Loader2,
+  Mail,
+  Phone,
+  RefreshCw,
+  Search,
+  UserCheck,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { resolveAdminRequestHeaders, supabase } from '@/lib/supabaseClient';
+import type { UserRegistrationRecord } from '@/types/club';
+
+type ApprovalFilterTab = 'pending' | 'approved' | 'rejected' | 'all';
+
+interface AdminUserApprovalsProps {
+  authToken?: string | null;
+  onRegistrationReviewed?: () => Promise<void> | void;
+}
+
+function formatTimestamp(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function dedupeRegistrationsById(
+  items: UserRegistrationRecord[]
+): UserRegistrationRecord[] {
+  const seen = new Map<string, UserRegistrationRecord>();
+  for (const item of items) {
+    if (item.id && !seen.has(item.id)) {
+      seen.set(item.id, item);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+export default function AdminUserApprovals({
+  authToken,
+  onRegistrationReviewed,
+}: AdminUserApprovalsProps) {
+  const [registrations, setRegistrations] = useState<UserRegistrationRecord[]>(
+    []
+  );
+  const [filterTab, setFilterTab] = useState<ApprovalFilterTab>('pending');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Rejection modal state
+  const [rejectTarget, setRejectTarget] =
+    useState<UserRegistrationRecord | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+
+  const fetchWithAuthRetry = useCallback(
+    async (
+      url: string,
+      init: Omit<RequestInit, 'headers'>,
+      includeJsonContentType = true
+    ): Promise<Response> => {
+      const headers = await resolveAdminRequestHeaders(
+        authToken,
+        includeJsonContentType
+      );
+      const res = await fetch(url, {
+        ...init,
+        credentials: 'same-origin',
+        headers,
+      });
+
+      if (res.status === 401) {
+        const fallbackHeaders = await resolveAdminRequestHeaders(
+          null,
+          includeJsonContentType
+        );
+        if (
+          fallbackHeaders.Authorization &&
+          fallbackHeaders.Authorization !== headers.Authorization
+        ) {
+          return fetch(url, {
+            ...init,
+            credentials: 'same-origin',
+            headers: fallbackHeaders,
+          });
+        }
+      }
+
+      return res;
+    },
+    [authToken]
+  );
+
+  const fetchRegistrations = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/admin/user-approvals',
+        {
+          method: 'GET',
+          cache: 'no-store',
+        },
+        false
+      );
+      const data = (await res.json()) as {
+        success?: boolean;
+        registrations?: UserRegistrationRecord[];
+        syncedCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.success) {
+        setErrorMsg(
+          data.error ?? 'មិនអាចទាញបញ្ជីការចុះឈ្មោះអ្នកប្រើប្រាស់បានទេ។'
+        );
+        return;
+      }
+      setRegistrations(dedupeRegistrationsById(data.registrations ?? []));
+      if ((data.syncedCount ?? 0) > 0 && onRegistrationReviewed) {
+        void onRegistrationReviewed();
+      }
+    } catch {
+      setErrorMsg('មិនអាចភ្ជាប់ទៅម៉ាស៊ីនមេបានទេ (Network error).');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchWithAuthRetry, onRegistrationReviewed]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchWithAuthRetry(
+      '/api/admin/user-approvals',
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      false
+    )
+      .then(async (res) => {
+        const data = (await res.json()) as {
+          success?: boolean;
+          registrations?: UserRegistrationRecord[];
+          syncedCount?: number;
+          error?: string;
+        };
+        if (!active) return;
+        if (!res.ok || !data.success) {
+          setErrorMsg(
+            data.error ?? 'មិនអាចទាញបញ្ជីការចុះឈ្មោះអ្នកប្រើប្រាស់បានទេ។'
+          );
+          return;
+        }
+        setRegistrations(dedupeRegistrationsById(data.registrations ?? []));
+        if ((data.syncedCount ?? 0) > 0 && onRegistrationReviewed) {
+          void onRegistrationReviewed();
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setErrorMsg('មិនអាចភ្ជាប់ទៅម៉ាស៊ីនមេបានទេ (Network error).');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [fetchWithAuthRetry, onRegistrationReviewed]);
+
+  // Realtime sync on user_registrations & technicians
+  useEffect(() => {
+    if (!supabase) return;
+    const channel = supabase
+      .channel('admin-user-approvals-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'user_registrations' },
+        () => {
+          void fetchRegistrations();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'technicians' },
+        () => {
+          void fetchRegistrations();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase?.removeChannel(channel);
+    };
+  }, [fetchRegistrations]);
+
+  const counts = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    for (const r of registrations) {
+      if (r.status === 'pending') pending += 1;
+      else if (r.status === 'approved' || r.status === 'active') approved += 1;
+      else if (r.status === 'rejected') rejected += 1;
+    }
+    return {
+      pending,
+      approved,
+      rejected,
+      all: registrations.length,
+    };
+  }, [registrations]);
+
+  const filteredRegistrations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return registrations.filter((item) => {
+      if (filterTab === 'pending' && item.status !== 'pending') return false;
+      if (
+        filterTab === 'approved' &&
+        item.status !== 'approved' &&
+        item.status !== 'active'
+      ) {
+        return false;
+      }
+      if (filterTab === 'rejected' && item.status !== 'rejected') return false;
+
+      if (!q) return true;
+      return (
+        item.fullName.toLowerCase().includes(q) ||
+        item.email.toLowerCase().includes(q) ||
+        item.phone.toLowerCase().includes(q) ||
+        (item.telegramUsername?.toLowerCase().includes(q) ?? false) ||
+        (item.department?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [registrations, filterTab, searchQuery]);
+
+  const handleReview = async (
+    target: UserRegistrationRecord,
+    nextStatus: 'approved' | 'rejected',
+    reason?: string
+  ) => {
+    setProcessingId(target.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/admin/user-approvals',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            registrationId: target.id,
+            status: nextStatus,
+            rejectionReason: reason?.trim() || undefined,
+          }),
+        },
+        true
+      );
+      const data = (await res.json()) as {
+        success?: boolean;
+        record?: UserRegistrationRecord;
+        error?: string;
+      };
+
+      if (!res.ok || !data.success || !data.record) {
+        setErrorMsg(
+          data.error ?? 'មិនអាចធ្វើបច្ចុប្បន្នភាពស្ថានភាពគណនីបានទេ។'
+        );
+        return;
+      }
+
+      setSuccessMsg(
+        nextStatus === 'approved'
+          ? `បានអនុម័តគណនី "${target.fullName}" រួចរាល់! ជាងអាចបង្កើតពាក្យសម្ងាត់ថ្មីដោយផ្ទាល់នៅលើកម្មវិធីបានហើយ។`
+          : `បានបដិសេធសំណើចុះឈ្មោះរបស់ "${target.fullName}" រួចរាល់។`
+      );
+
+      await fetchRegistrations();
+      if (onRegistrationReviewed) {
+        await onRegistrationReviewed();
+      }
+      setRejectTarget(null);
+      setRejectionReason('');
+    } catch {
+      setErrorMsg('មិនអាចភ្ជាប់ទៅម៉ាស៊ីនមេបានទេ (Network error).');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  return (
+    <section className="rounded-2xl bg-white border border-zinc-200 shadow-sm p-5 sm:p-6 space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-[#FDF2F4] border border-[#F3C6D0] flex items-center justify-center shrink-0">
+            <UserCheck className="w-5 h-5 text-[#9E0B32]" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              អនុម័តការចុះឈ្មោះអ្នកប្រើថ្មី (User Registration Approvals)
+            </h2>
+            <p className="text-xs text-slate-500">
+              ពិនិត្យ និងអនុម័តគណនីជាងថ្មី — ពេលអនុម័តរួច ជាងអាចបង្កើតពាក្យសម្ងាត់ដោយផ្ទាល់នៅលើកម្មវិធី
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void fetchRegistrations()}
+          disabled={isLoading}
+          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-[#FDF2F4] border border-zinc-200 text-xs font-semibold text-[#9E0B32] inline-flex items-center gap-1.5"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`}
+          />
+          <span>ធ្វើបច្ចុប្បន្នភាព</span>
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800"
+        >
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {successMsg && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-800"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      {/* Filter Tabs & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Filter user registrations"
+          className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl bg-[#f5f5f7] border border-zinc-200"
+        >
+          {(
+            [
+              { id: 'pending', label: 'Pending', count: counts.pending },
+              { id: 'approved', label: 'Approved', count: counts.approved },
+              { id: 'rejected', label: 'Rejected', count: counts.rejected },
+              { id: 'all', label: 'All', count: counts.all },
+            ] as const
+          ).map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterTab(tab.id)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#9E0B32] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="font-mono tabular-nums opacity-80">
+                  ({tab.count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ស្វែងរកឈ្មោះ លេខទូរស័ព្ទ ឬ ហាង..."
+            className="w-full min-h-[38px] rounded-xl bg-slate-50 border border-slate-300 focus:bg-white focus:border-[#9E0B32] focus:outline-none pl-8 pr-3 py-1.5 text-xs text-slate-900"
+          />
+        </div>
+      </div>
+
+      {/* Registrations List */}
+      {isLoading && registrations.length === 0 ? (
+        <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-500">
+          <Loader2 className="w-6 h-6 animate-spin text-[#9E0B32]" />
+          <p className="text-xs font-medium">កំពុងទាញទិន្នន័យការចុះឈ្មោះ...</p>
+        </div>
+      ) : filteredRegistrations.length === 0 ? (
+        <div className="rounded-xl bg-[#f5f5f7] border border-zinc-200 py-10 px-4 text-center space-y-1.5">
+          <Users className="w-7 h-7 text-slate-400 mx-auto" />
+          <p className="text-xs font-bold text-slate-700">
+            មិនមានគណនីក្នុងប្រភេទនេះទេ
+          </p>
+          <p className="text-[11px] text-slate-500">
+            នៅពេលមានអ្នកប្រើប្រាស់ចុះឈ្មោះថ្មី សំណើនឹងបង្ហាញនៅទីនេះដោយស្វ័យប្រវត្តិ។
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-zinc-200 border border-zinc-200 rounded-xl overflow-hidden">
+          {filteredRegistrations.map((reg) => {
+            const isBusy = processingId === reg.id;
+            const showEmail =
+              reg.email && !reg.email.endsWith('@partner.local');
+
+            return (
+              <div
+                key={reg.id}
+                className="p-4 bg-white hover:bg-slate-50/70 transition-colors space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        {reg.fullName}
+                      </p>
+
+                      {reg.status === 'pending' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
+                          <Clock className="w-3 h-3" />
+                          <span>Pending</span>
+                        </span>
+                      )}
+                      {reg.status === 'approved' && !reg.passwordSet && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FDF2F4] border border-[#F3C6D0] text-[11px] font-bold text-[#9E0B32]">
+                          <KeyRound className="w-3 h-3" />
+                          <span>Approved · Waiting Password</span>
+                        </span>
+                      )}
+                      {(reg.status === 'active' ||
+                        (reg.status === 'approved' && reg.passwordSet)) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Active</span>
+                        </span>
+                      )}
+                      {reg.status === 'rejected' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                          <XCircle className="w-3 h-3" />
+                          <span>Rejected</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <Phone className="w-3.5 h-3.5 text-slate-400" />
+                        {reg.phone}
+                      </span>
+                      {reg.telegramUsername && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          @{reg.telegramUsername}
+                        </span>
+                      )}
+                      {showEmail && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Mail className="w-3.5 h-3.5 text-slate-400" />
+                          {reg.email}
+                        </span>
+                      )}
+                      {reg.department && (
+                        <span className="inline-flex items-center gap-1">
+                          <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                          {reg.department}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      ចុះឈ្មោះ៖ {formatTimestamp(reg.createdAt)}
+                      {reg.approvedAt
+                        ? ` · អនុម័ត៖ ${formatTimestamp(reg.approvedAt)}${
+                            reg.approvedBy ? ` (${reg.approvedBy})` : ''
+                          }`
+                        : ''}
+                      {reg.status === 'approved' && !reg.passwordSet
+                        ? ' · អនុម័តរួច (រង់ចាំជាងបង្កើតពាក្យសម្ងាត់ផ្ទាល់ខ្លួន)'
+                        : ''}
+                    </p>
+
+                    {reg.status === 'rejected' && reg.rejectionReason && (
+                      <p className="text-xs text-rose-700 font-medium pt-0.5">
+                        មូលហេតុបដិសេធ៖ {reg.rejectionReason}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {reg.status === 'pending' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReview(reg, 'approved')}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#9E0B32] hover:bg-[#7F0827] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <UserCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>អនុម័ត (Approve)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRejectTarget(reg);
+                            setRejectionReason('');
+                          }}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>បដិសេធ (Reject)</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-zinc-200 shadow-xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                បដិសេធការចុះឈ្មោះ (Reject User)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              អ្នកកំពុងបដិសេធគណនីរបស់{' '}
+              <span className="font-bold text-slate-900">
+                {rejectTarget.fullName}
+              </span>{' '}
+              ({rejectTarget.phone})។
+            </p>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="reject-reason-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                មូលហេតុបដិសេធ (Optional Rejection Reason)
+              </label>
+              <textarea
+                id="reject-reason-input"
+                rows={3}
+                value={rejectionReason}
+                onChange={(e) => setRejectionReason(e.target.value)}
+                placeholder="ឧ. ព័ត៌មានមិនគ្រប់គ្រាន់ ឬ មិនមែនជាជាងដៃគូផ្លូវការ..."
+                className="w-full rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 p-3 focus:bg-white focus:border-[#9E0B32] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="button"
+                disabled={processingId === rejectTarget.id}
+                onClick={() =>
+                  void handleReview(rejectTarget, 'rejected', rejectionReason)
+                }
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {processingId === rejectTarget.id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                <span>បញ្ជាក់ការបដិសេធ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

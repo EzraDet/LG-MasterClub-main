@@ -1,0 +1,245 @@
+'use client';
+
+import { useState } from 'react';
+import Image from 'next/image';
+import {
+  AlertCircle,
+  Clock,
+  Film,
+  Play,
+  Video,
+  X,
+} from 'lucide-react';
+import { scrollMainViewToTop } from '@/lib/scrollUtils';
+import { parseSafeVideoUrl, toYouTubeEmbedUrl } from '@/lib/videoUtils';
+import type { ChecklistItem, TrainingVideo } from '@/types/club';
+
+interface TechHubTabProps {
+  checklistItems: ChecklistItem[];
+  checkedChecklistIds: string[];
+  onToggleChecklist: (itemId: string) => void;
+  onResetChecklist: () => void;
+  trainingVideos: TrainingVideo[];
+  isSyncing?: boolean;
+  onHapticSelection: () => void;
+}
+
+// Helper to extract YouTube thumbnail automatically from any YouTube URL
+function getYouTubeThumbnailUrl(url: string): string | null {
+  const youtubeEmbed = toYouTubeEmbedUrl(url);
+  if (!youtubeEmbed) return null;
+
+  // Extract video ID from embedUrl (e.g. https://www.youtube.com/embed/VIDEO_ID?...)
+  const match = youtubeEmbed.embedUrl.match(/\/embed\/([a-zA-Z0-9_-]{11})/);
+  if (match && match[1]) {
+    return `https://img.youtube.com/vi/${match[1]}/hqdefault.jpg`;
+  }
+  return null;
+}
+
+export default function TechHubTab({
+  checklistItems,
+  checkedChecklistIds,
+  onToggleChecklist,
+  onResetChecklist,
+  trainingVideos,
+  isSyncing = false,
+  onHapticSelection,
+}: TechHubTabProps) {
+  void checklistItems;
+  void checkedChecklistIds;
+  void onToggleChecklist;
+  void onResetChecklist;
+  const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
+
+  return (
+    <div className="space-y-5">
+      {/* Screen Header */}
+      <div>
+        <h2 className="text-[17px] font-bold text-zinc-900 leading-snug">
+          មជ្ឈមណ្ឌលបច្ចេកទេស &amp; វីដេអូបង្រៀន
+        </h2>
+      </div>
+
+      {/* LG RAC Video Training Season 1 Section */}
+      <section
+        aria-label="LG RAC Video Training Season 1"
+        className="space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Video className="w-4 h-4 text-[#A51438]" />
+            <h3 className="text-[15px] font-bold text-zinc-900">
+              LG RAC Video Training Season 1
+            </h3>
+          </div>
+          <span className="text-xs text-zinc-500 tabular-nums">
+            {trainingVideos.length} វីដេអូ
+          </span>
+        </div>
+
+        {isSyncing && trainingVideos.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-zinc-200 shadow-sm p-6 text-center text-xs text-zinc-500">
+            កំពុងទាញយកវីដេអូបង្រៀនពី Supabase... (Loading videos...)
+          </div>
+        ) : trainingVideos.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-zinc-200 shadow-sm p-6 text-center text-xs text-zinc-500">
+            មិនទាន់មានវីដេអូបង្រៀននៅឡើយទេ
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {trainingVideos.map((video) => {
+              const isOpen = playingVideoId === video.id;
+              const youtubeEmbed = toYouTubeEmbedUrl(video.videoUrl);
+              const parsedSource = parseSafeVideoUrl(video.videoUrl);
+              const youtubeThumbnail = getYouTubeThumbnailUrl(video.videoUrl);
+              const thumbnailSrc = youtubeThumbnail || video.coverImage;
+
+              return (
+                <article
+                  key={video.id}
+                  className={`rounded-2xl bg-white border shadow-sm overflow-hidden transition-colors ${
+                    isOpen ? 'border-[#A51438]' : 'border-zinc-200'
+                  }`}
+                >
+                  {/* Embedded Responsive Player inside Active Card */}
+                  {isOpen && (
+                    <div className="bg-zinc-950 border-b border-zinc-200">
+                      {youtubeEmbed ? (
+                        <div className="relative w-full aspect-video">
+                          <iframe
+                            src={`${youtubeEmbed.embedUrl}?autoplay=1&rel=0`}
+                            title={video.titleKm}
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                            allowFullScreen
+                            referrerPolicy="strict-origin-when-cross-origin"
+                            className="absolute inset-0 w-full h-full border-0"
+                          />
+                        </div>
+                      ) : parsedSource.kind === 'vimeo' ? (
+                        <div className="relative w-full aspect-video">
+                          <iframe
+                            src={`${parsedSource.embedUrl}?autoplay=1`}
+                            title={video.titleKm}
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                            allowFullScreen
+                            referrerPolicy="strict-origin-when-cross-origin"
+                            className="absolute inset-0 w-full h-full border-0"
+                          />
+                        </div>
+                      ) : parsedSource.kind === 'html5' ? (
+                        <video
+                          key={parsedSource.srcUrl}
+                          src={parsedSource.srcUrl}
+                          controls
+                          autoPlay
+                          playsInline
+                          preload="metadata"
+                          className="w-full aspect-video bg-black"
+                        />
+                      ) : (
+                        <div className="aspect-video flex flex-col items-center justify-center p-4 text-center bg-zinc-50 text-zinc-700">
+                          <AlertCircle className="w-6 h-6 text-rose-600 mb-2" />
+                          <p className="text-xs font-semibold text-zinc-900">
+                            មិនអាចបើកតំណភ្ជាប់វីដេអូនេះបានទេ
+                          </p>
+                          <p className="text-[11px] text-zinc-500 mt-1">
+                            {parsedSource.kind === 'invalid'
+                              ? parsedSource.reason
+                              : 'តំណភ្ជាប់វីដេអូមិនត្រឹមត្រូវទេ'}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Episode Card Body */}
+                  <div className="p-3.5 space-y-2.5">
+                    <div className="flex items-start gap-3">
+                      {!isOpen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onHapticSelection();
+                            setPlayingVideoId(video.id);
+                          }}
+                          onDoubleClick={() => scrollMainViewToTop()}
+                          aria-label={`Play ${video.titleKm}`}
+                          className="touch-manipulation relative w-24 h-16 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-900 shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A51438]"
+                        >
+                          {thumbnailSrc ? (
+                            <Image
+                              src={thumbnailSrc}
+                              alt={video.titleKm}
+                              fill
+                              sizes="96px"
+                              loading="lazy"
+                              decoding="async"
+                              unoptimized
+                              referrerPolicy="no-referrer"
+                              className="object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-zinc-400">
+                              <Film className="w-6 h-6" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-zinc-950/30 flex items-center justify-center">
+                            <span className="w-8 h-8 rounded-full bg-[#A51438] text-white flex items-center justify-center shadow-md">
+                              <Play className="w-3.5 h-3.5 fill-white ml-0.5" />
+                            </span>
+                          </div>
+                        </button>
+                      )}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onHapticSelection();
+                              setPlayingVideoId(isOpen ? null : video.id);
+                            }}
+                            onDoubleClick={() => scrollMainViewToTop()}
+                            className="touch-manipulation text-left text-[13.5px] font-bold text-zinc-900 hover:text-[#A51438] leading-snug transition-colors"
+                          >
+                            {video.titleKm}
+                          </button>
+
+                          {isOpen && (
+                            <button
+                              type="button"
+                              onClick={() => setPlayingVideoId(null)}
+                              onDoubleClick={() => scrollMainViewToTop()}
+                              aria-label="Close video player"
+                              className="touch-manipulation min-w-[32px] min-h-[32px] rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-800 hover:bg-zinc-200 flex items-center justify-center shrink-0 transition-colors"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="mt-1 flex items-center gap-2 text-[11.5px] text-zinc-500">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-zinc-700 font-semibold text-[10.5px]">
+                            <Clock className="w-3 h-3 text-[#A51438]" />
+                            <span>{video.durationLabel}</span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {video.summaryKm && (
+                      <p className="text-xs text-zinc-600 leading-relaxed">
+                        {video.summaryKm}
+                      </p>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

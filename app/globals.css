@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@theme inline {
+  --font-sans: var(--font-kantumruy), var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-kantumruy), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --mc-bg: #F5F5F7;
+  --mc-surface: #FFFFFF;
+  --mc-surface-muted: #F4F4F5;
+  --mc-border: #E4E4E7;
+  --mc-charcoal: #18181B;
+  --mc-primary: #A51438;
+  --mc-primary-hover: #8A0F2E;
+  --mc-primary-soft: #FDF2F4;
+  --mc-primary-border: #F3C6D0;
+}
+
+@layer base {
+  html {
+    background-color: var(--mc-bg);
+    color: var(--mc-charcoal);
+    color-scheme: light;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--mc-bg);
+    color: var(--mc-charcoal);
+    overflow-x: hidden;
+  }
+
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  /* Custom light scrollbar for Telegram WebView */
+  ::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #F4F4F5;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #D4D4D8;
+    border-radius: 9999px;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.bayon-regular {
+  font-family: var(--font-bayon), "Bayon", sans-serif;
+  font-weight: 400;
+  font-style: normal;
+}
+
+@keyframes scan-beam {
+  0%, 100% {
+    transform: translateY(0%);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(100%);
+    opacity: 0.95;
+  }
+}
+
+.animate-scan-beam {
+  animation: scan-beam 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scan-beam {
+    animation: none;
+  }
+}
+
+/* Keep html5-qrcode live video stream crisp and full-bleed inside viewfinder */
+#lg-qr-reader {
+  border: 0 !important;
+}
+
+#lg-qr-reader video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: 0.75rem;
+}
+
+#lg-qr-reader__scan_region {
+  min-height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+#lg-qr-reader__dashboard {
+  display: none !important;
+}
